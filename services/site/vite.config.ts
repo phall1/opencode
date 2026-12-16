@@ -135,7 +135,6 @@ export default defineConfig({
     i18nSlices(),
   ],
   server: {
-    allowedHosts: true,
     port: 3001,
     proxy: {
       // Development only: the 404 arcade loads anoma.ly/arcade games under our own origin, so its
