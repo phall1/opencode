@@ -21,7 +21,6 @@ export default defineConfig({
     client: { build: { copyPublicDir: true } },
   },
   server: {
-    allowedHosts: true,
     port: 3001,
   },
   build: {
