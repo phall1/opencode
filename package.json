@@ -176,7 +176,10 @@
     "astro": "catalog:",
     "@astrojs/starlight": "catalog:",
     "solid-js": "catalog:",
-    "vite@8": "8.3.8"
+    "vite@8": "8.3.8",
+    "@textjs/app": {
+      "vite": "6.4.6"
+    }
   },
   "patchedDependencies": {
     "@ai-sdk/openai-compatible@2.0.41": "patches/@ai-sdk%2Fopenai-compatible@2.0.41.patch",
