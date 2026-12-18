@@ -317,6 +317,7 @@
   "rune.file.truncated": "Showing first {{shown}} of {{total}}",
   "rune.files.find": "Find in file",
   "rune.files.findPlaceholder": "Find in file…",
+  "rune.files.fullWidth": "Full width",
   "rune.files.link.notFound": "File not found",
   "rune.files.link.nowhere": "This link doesn't point anywhere",
   "rune.files.link.outside": "Can't open files outside this session's folder",
@@ -855,5 +856,10 @@
   "rune.settings.server.starting.description": "{{server}} is starting. Its settings will appear here once it is ready.",
   "rune.sidebar.unsentDraft": "Unsent draft",
   "rune.settings.shortcuts.recordKeys": "Record keys",
-  "rune.settings.shortcuts.stopRecording": "Stop recording"
+  "rune.settings.shortcuts.stopRecording": "Stop recording",
+  "rune.settings.shortcuts.addKeyFor": "Add a key to {{title}}",
+  "rune.settings.shortcuts.replace": "Replace",
+  "rune.settings.shortcuts.replaceFor": "Replace shortcut for {{title}}",
+  "rune.settings.shortcuts.resetFor": "Reset {{title}} shortcut",
+  "rune.settings.shortcuts.unbindFor": "Unbind {{title}} shortcut"
 }

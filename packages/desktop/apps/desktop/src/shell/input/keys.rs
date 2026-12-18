@@ -19,6 +19,9 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::key_sequence::window_key(s, ev, tx) {
         return true;
     }
+    if s.settings_is_capturing() && s.settings_key(ev, tx) {
+        return true;
+    }
     crate::tab_hints::key_down(s, ev, tx);
     // A key before the after-frame turn still finds the dormant built-ins' shortcuts.
     crate::plugin_host::doze_owed(s);
@@ -75,6 +78,9 @@ pub(crate) fn timeline_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some("input.timeline_key"),
         || {
             if crate::key_sequence::window_key(s, ev, tx) {
+                return true;
+            }
+            if s.settings_is_capturing() && s.settings_key(ev, tx) {
                 return true;
             }
             crate::tab_hints::key_down(s, ev, tx);
@@ -172,9 +178,6 @@ pub(crate) fn on_key_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> boo
     overlays_and_shortcuts(s, ev, tx, true) || global(s, ev, tx) || crate::undo::key(s, ev, tx)
 }
 
-/// The window's commands that a focused field doesn't keep for itself, as Desktop matches its
-/// command keybinds on the document before the field (`command.tsx` `handleKeyDown`, capture):
-/// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
 /// Whether `ev` is an `Option` (macOS) or `AltGr` (non-macOS) chord producing a printable ASCII
 /// layout character inside a focused text field (for example `Option+2` -> `@` on Spanish macOS,
 /// `Option+5..9` -> `[`/`]`/`|`/`{`/`}` on German macOS, or `AltGr+2` -> `@` / `AltGr+8` -> `[` on
@@ -207,6 +210,9 @@ pub(crate) fn yields_to_layout_text(ev: &KeyEvent, tx: &Tx) -> bool {
     })
 }
 
+/// The window's commands that a focused field doesn't keep for itself, as Desktop matches its
+/// command keybinds on the document before the field (`command.tsx` `handleKeyDown`, capture):
+/// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
 pub(crate) fn global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     !yields_to_layout_text(ev, tx) && crate::shortcuts::run_global(s, ev, tx)
 }
