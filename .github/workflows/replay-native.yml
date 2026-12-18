@@ -64,8 +64,44 @@ jobs:
       - name: Verifier containment acceptance
         run: bun run replay:isolation
 
-  fork-build:
+  fork-web:
     needs: replay
+    if: github.repository == 'phall1/opencode' && github.ref == 'refs/heads/v2' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OPENCODE_CHANNEL: fork
+      OPENCODE_VERSION: 0.0.0-fork-${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Install Rune Web toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - name: Install matching wasm-bindgen CLI
+        working-directory: packages/desktop
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "1"
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rune-web
+          path: ${{ runner.temp }}/web
+          if-no-files-found: error
+          retention-days: 7
+
+  fork-build:
+    needs: [replay, fork-web]
     if: github.repository == 'phall1/opencode' && github.ref == 'refs/heads/v2' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -90,8 +126,14 @@ jobs:
           bun-version-file: package.json
       - name: Install pinned cross-target dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts --os='*' --cpu='*' --libc='*'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rune-web
+          path: ${{ runner.temp }}/web
       - name: Build native fork channel, including web assets
         run: bun run --cwd packages/cli build --skip-install
+        env:
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/web
       - name: Smoke test the native Linux artifact
         if: matrix.target == 'linux-x64'
         run: bash script/fork-smoke.sh "$GITHUB_WORKSPACE/packages/cli/dist/cli-$OPENCODE_TARGET/bin/opencode"

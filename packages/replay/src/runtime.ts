@@ -1,8 +1,7 @@
-import { Auth, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { Provider } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Config } from "@opencode/core/config"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
-import { EnvironmentMemory } from "@opencode/core/environment/memory"
 import { Environment } from "@opencode/core/environment/index"
 import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
 import { Instructions } from "@opencode/core/instructions/index"
@@ -20,6 +19,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Location } from "@opencode/schema/location"
+import { Model } from "@opencode/schema/model"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Workspace } from "@opencode/schema/workspace"
@@ -112,7 +112,7 @@ export const withScratch = <A, E, R>(use: (directory: string) => Effect.Effect<A
   ).pipe(Effect.flatMap(use))
 
 export const makeWorld = Effect.fn("Replay.makeWorld")(function* (files: typeof Files.Type) {
-  const driver = EnvironmentMemory.makeMemoryDriver()
+  const driver = Environment.makeMemoryDriver()
   const tree = Environment.makeFiles(driver)
   yield* tree.mkdir("/fixture")
   yield* Effect.forEach(Object.entries(files), ([file, text]) => tree.write(file, new TextEncoder().encode(text)), {
@@ -284,7 +284,11 @@ export const createHost = Effect.fn("Replay.createHost")(function* (options: {
     ),
   )
   const resolved = SessionRunnerModel.resolved(
-    LanguageModel.make({ id: "repair-v1", provider: "fixture", route: OpenAIChat.route.with({ auth: Auth.none }) }),
+    Provider.make({
+      id: "fixture",
+      baseURL: SimulationOpenAI.DEFAULT_BASE_URL,
+      apis: { language: ChatCompletions },
+    })({ apiKey: false }).model("repair-v1"),
     {
       capabilities: { tools: true, input: ["text"], output: ["text"] },
       cost: [],
@@ -331,7 +335,7 @@ export const createHost = Effect.fn("Replay.createHost")(function* (options: {
           }),
         ),
         FSUtil.node.replace(boundedFileSystemNode()),
-        SessionInstructions.node.replace(Layer.succeed(SessionInstructions.Service, { load: () => Effect.void })),
+        SessionInstructions.node.replace(Layer.succeed(SessionInstructions.Service, { discover: () => Effect.void })),
         httpClient.replace(counted),
         Snapshot.node.replace(Snapshot.noopLayer),
         Formatter.node.replace(
@@ -355,7 +359,19 @@ export const createHost = Effect.fn("Replay.createHost")(function* (options: {
           Layer.succeed(McpInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
         ),
         SessionRunnerModel.node.replace(
-          Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(resolved) }),
+          Layer.succeed(SessionRunnerModel.Service, {
+            select: () =>
+              Effect.succeed({
+                info: {
+                  ...Model.Info.default(resolved.ref.providerID, resolved.ref.id),
+                  capabilities: resolved.capabilities,
+                  cost: resolved.cost,
+                  limit: resolved.limit,
+                },
+                variant: undefined,
+              }),
+            resolve: () => Effect.succeed(resolved),
+          }),
         ),
       ],
     },
@@ -431,12 +447,12 @@ export const runPrompt = Effect.fn("Replay.runPrompt")(function* (
   text: string,
 ) {
   yield* opencode.sessions.prompt({ sessionID, text })
-  yield* opencode.sessions.wait({ sessionID })
+  yield* opencode.experimental.session.wait({ sessionID })
   const active = yield* opencode.sessions.active()
   if (active[sessionID]) return yield* Effect.die("Checkpoint is not quiescent")
   if ((yield* opencode.sessions.inbox.list({ sessionID })).length)
     return yield* Effect.die("Checkpoint has pending work")
-  const result = yield* opencode.sessions.export({ sessionID, sanitize: false })
+  const result = yield* opencode.experimental.session.export({ sessionID, sanitize: false })
   if (result.info.outcome !== "succeeded")
     return yield* Effect.die(`Native execution did not succeed: ${result.info.outcome}`)
   return result

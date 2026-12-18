@@ -385,7 +385,7 @@ test("legacy probe CLI retains top-level timings and never forwards ambient inve
   expect(existsSync(f.calls()[0].home)).toBe(false)
 })
 
-test("evaluator CLI reserves stdout for a complete JSON result and routes process logs to stderr", async () => {
+test("evaluator CLI reserves stdout for a complete JSON result and routes diagnostic logs to stderr", async () => {
   const f = fixture()
   symlinkSync(f.binary, path.join(f.root, "smolvm"))
   symlinkSync(f.rootfs, path.join(f.root, "agent-rootfs"))
@@ -406,8 +406,8 @@ test("evaluator CLI reserves stdout for a complete JSON result and routes proces
   expect(parsed.report.status).toBe("COMPLETE")
   expect(parsed.report.results.general.receipt.status).toBe("PASSED")
   expect(parsed.directory).toBe(f.directory)
-  expect(result.stderr.text).toContain("spawning process")
-  expect(result.stdout.text).not.toContain("spawning process")
+  expect(result.stderr.text).toContain("SmolVM evaluation complete")
+  expect(result.stdout.text).not.toContain("SmolVM evaluation complete")
 })
 
 test("named fork refuses an existing machine without branching or deleting it", async () => {

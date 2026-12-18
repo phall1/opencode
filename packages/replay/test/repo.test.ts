@@ -575,6 +575,7 @@ const toolContext: Tool.Context = {
   messageID: SessionMessage.ID.make("msg_repo"),
   id: Tool.CallID.make("call_repo"),
   progress: () => Effect.void,
+  tool: { call: () => Effect.die("Nested tools are unsupported in the serial tape fixture") },
 }
 describe("write-ahead uncertainty ledger", () => {
   test("effect commits then receipt write fails: UNKNOWN, no second execution and no success entry", async () => {

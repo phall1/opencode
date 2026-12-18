@@ -74,7 +74,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
       yield* ModelResolver.fromCatalogModel(defaultModel)
       expect(yield* ModelResolver.fromCatalogModel(unsupported).pipe(Effect.flip)).toMatchObject({
         _tag: "SessionRunnerModel.UnsupportedCompactionError",
-        message: "Provider compaction is not supported by custom/unsupported (openai-chat)",
+        message: "Provider compaction is not supported by custom/unsupported (chat-completions)",
       })
     }),
   )
@@ -194,7 +194,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
       expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect((yield* ModelResolver.fromCatalogModel(model)).capabilities?.cache).toMatchObject({
+        explicit: { targets: ["tools", "system", "messages"] },
+      })
     }),
   )
 
@@ -236,8 +238,8 @@ describe("ConfigProviderPlugin.Plugin", () => {
       })
       expect(configured.compatibility).toEqual({ supportsPromptCacheKey: true, requireFinishReason: false })
       // The OpenAI chat package enables the key by default; provider config overrides it on the runtime model.
-      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.promptCacheKey).toBe(false)
-      expect((yield* ModelResolver.fromCatalogModel(configured)).capabilities?.promptCacheKey).toBe(true)
+      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.cache).toMatchObject({ affinity: false })
+      expect((yield* ModelResolver.fromCatalogModel(configured)).capabilities?.cache).toMatchObject({ affinity: true })
     }),
   )
 
@@ -577,12 +579,6 @@ describe("ConfigProviderPlugin.Plugin", () => {
       legacy: { modalities: { input: ["text", "image", "pdf"] } },
       overrides: { input: ["text", "image", "pdf"] },
     },
-    {
-      name: "output-only modalities",
-      legacy: { modalities: { output: ["audio"] } },
-      overrides: { output: ["audio"] },
-    },
-    { name: "enabled tools", legacy: { tool_call: true }, overrides: { tools: true } },
     { name: "disabled tools", legacy: { tool_call: false }, overrides: { tools: false } },
     {
       name: "explicit empty modalities",
@@ -642,6 +638,16 @@ describe("ConfigProviderPlugin.Plugin", () => {
       },
     },
     {
+      name: "provider baseURL alongside api",
+      legacy: { api: "openai", options: { baseURL: "http://127.0.0.1:4000/v1" }, models: { chat: {} } },
+      native: { settings: { baseURL: "http://127.0.0.1:4000/v1" }, models: { chat: {} } },
+    },
+    {
+      name: "empty provider baseURL falls back to api",
+      legacy: { api: "http://127.0.0.1:4000/v1", options: { baseURL: "" }, models: { chat: {} } },
+      native: { settings: { baseURL: "http://127.0.0.1:4000/v1" }, models: { chat: {} } },
+    },
+    {
       name: "model package, limits, costs, and variant overrides",
       legacy: {
         npm: "@ai-sdk/openai",
@@ -693,6 +699,11 @@ describe("ConfigProviderPlugin.Plugin", () => {
       name: "zero costs and omitted cache costs",
       legacy: { models: { chat: { cost: { input: 0, output: 0 } } } },
       native: { models: { chat: { cost: { input: 0, output: 0 } } } },
+    },
+    {
+      name: "context-only limits",
+      legacy: { models: { chat: { limit: { context: 1000000 } } } },
+      native: { models: { chat: { limit: { context: 1000000 } } } },
     },
   ]) {
     it.effect(`matches native configuration for migrated ${scenario.name}`, () =>
@@ -747,6 +758,28 @@ describe("ConfigProviderPlugin.Plugin", () => {
       expect(result.diagnostics).toEqual([])
       yield* addPlugin([new Document({ type: "document", info: decode(result.encoded) })])
       expect(yield* models.get(providerID, modelID)).toEqual(before)
+    }),
+  )
+
+  it.effect("keeps catalog capabilities that a migrated override omits", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("custom")
+      const modelID = Model.ID.make("chat")
+      yield* providers.transform((editor) => {
+        editor.models.update(providerID, modelID, (model) => {
+          model.capabilities = { tools: false, input: ["audio"], output: ["audio"] }
+        })
+      })
+      const result = ConfigNormalize.normalize({ provider: { custom: { models: { chat: { tool_call: true } } } } })
+      if (result.type !== "normalized") throw new Error("Expected normalized config")
+      yield* addPlugin([new Document({ type: "document", info: decode(result.encoded) })])
+      expect((yield* models.get(providerID, modelID))?.capabilities).toEqual({
+        tools: true,
+        input: ["audio"],
+        output: ["audio"],
+      })
     }),
   )
 
@@ -1030,7 +1063,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
                 models: {
                   reasoner: {
                     releaseDate: "2026-02-03",
-                    capabilities: { temperature: false },
+                    capabilities: { temperature: false, freeform: ["text", "regex"] },
                     compatibility: { reasoningField: "reasoning_content" },
                   },
                 },
@@ -1043,6 +1076,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
       const model = required(yield* models.get(Provider.ID.make("custom"), Model.ID.make("reasoner")))
       expect(model.time.released).toBe(Date.UTC(2026, 1, 3))
       expect(model.capabilities.temperature).toBe(false)
+      expect(model.capabilities.freeform).toEqual(["text", "regex"])
       expect(model.compatibility?.reasoningField).toBe("reasoning_content")
     }),
   )
@@ -1137,6 +1171,48 @@ describe("ConfigProviderPlugin.Plugin", () => {
         body: { reasoningEffort: "high" },
       })
     }),
+  )
+
+  it.effect("keeps external model transform edits on a configured canonical alias", () =>
+    withEnv({ CUSTOM_API_KEY: "secret" }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        const providerID = Provider.ID.make("custom")
+        const modelID = Model.ID.make("chat")
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.anthropic, (provider) => {
+            provider.package = "aisdk:@ai-sdk/anthropic"
+          })
+          editor.models.update(Provider.ID.anthropic, modelID, (model) => {
+            model.headers = { base: "yes" }
+          })
+        })
+        yield* models.transform((editor) => {
+          editor.update(providerID, modelID, (model) => {
+            model.headers = { ...model.headers, probe: "yes" }
+          })
+        })
+        yield* addPlugin([
+          new Document({
+            type: "document",
+            info: decode({
+              providers: {
+                custom: {
+                  canonical: "anthropic",
+                  env: ["CUSTOM_API_KEY"],
+                  models: { chat: { limit: { context: 32000 } } },
+                },
+              },
+            }),
+          }),
+        ])
+
+        const model = required(yield* models.get(providerID, modelID))
+        expect(model.headers).toEqual({ base: "yes", probe: "yes" })
+        expect(model.limit.context).toBe(32000)
+      }),
+    ),
   )
 
   it.effect("loads configured providers and applies later model overrides", () =>
@@ -1302,5 +1378,68 @@ describe("ConfigProviderPlugin.Plugin", () => {
         expect(model.variants?.[1]?.headers).toEqual({ slow: "slow" })
       }),
     ),
+  )
+
+  it.effect("applies realtime protocol, transports, and auth from provider config", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              litellm: {
+                name: "LiteLLM",
+                settings: { baseURL: "https://litellm.example.com/v1", apiKey: "sk-test" },
+                models: {
+                  "vertex-gemini-live": {
+                    name: "Gemini Live (Vertex via LiteLLM)",
+                    type: "realtime",
+                    modelID: "vertex_ai/gemini-live-2.5-flash",
+                    realtime: {
+                      protocol: "openai-realtime",
+                      transports: ["websocket"],
+                      auth: "direct",
+                    },
+                  },
+                },
+              },
+              "local-voice": {
+                name: "Local Voice",
+                settings: { baseURL: "http://127.0.0.1:8000/v1" },
+                models: {
+                  voxtral: {
+                    type: "realtime",
+                    realtime: {
+                      protocol: "openai-realtime",
+                      transports: ["websocket"],
+                      auth: "none",
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+      const realtime = yield* models.available(["realtime"])
+      const gateway = required(
+        realtime.find((item) => item.providerID === "litellm" && item.id === "vertex-gemini-live"),
+      )
+      const local = required(realtime.find((item) => item.providerID === "local-voice" && item.id === "voxtral"))
+      expect(gateway.modelID).toBe(Model.ID.make("vertex_ai/gemini-live-2.5-flash"))
+      expect(gateway.settings).toEqual({ baseURL: "https://litellm.example.com/v1", apiKey: "sk-test" })
+      expect(gateway.realtime).toEqual({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "direct",
+      })
+      expect(local.settings).toEqual({ baseURL: "http://127.0.0.1:8000/v1" })
+      expect(local.realtime).toEqual({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "none",
+      })
+    }),
   )
 })
