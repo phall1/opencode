@@ -10,6 +10,7 @@ if (options.mode === "remeasure")
 if (options.mode === "evaluate") {
   const result = await Effect.runPromise(
     evaluateSmolvm({ directory: options.directory, trustLocalCode: true }).pipe(
+      Effect.tap(() => Effect.logInfo("SmolVM evaluation complete")),
       Effect.provide(LayerNode.compile(AppProcess.node)),
       Effect.provideService(Logger.LogToStderr, true),
     ),

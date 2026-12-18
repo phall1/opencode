@@ -153,7 +153,7 @@ const forkWorld = Effect.fn("Replay.forkWorld")(function* (
   const child = yield* host.opencode.sessions.fork({ sessionID })
   const location = yield* host.attach(world)
   yield* host.opencode.sessions.move({ sessionID: child.id, ...location })
-  yield* host.opencode.sessions.wait({ sessionID: child.id })
+  yield* host.opencode.experimental.session.wait({ sessionID: child.id })
   return child.id
 })
 

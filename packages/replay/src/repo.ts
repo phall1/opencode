@@ -271,7 +271,7 @@ const nativeFork = Effect.fn("Repo.nativeFork")(function* (
   const child = yield* tracked(directory, "fork", host.opencode.sessions.fork({ sessionID }))
   const location = yield* tracked(directory, "attach", host.attach(world))
   yield* tracked(directory, "move", host.opencode.sessions.move({ sessionID: child.id, ...location }))
-  yield* host.opencode.sessions.wait({ sessionID: child.id })
+  yield* host.opencode.experimental.session.wait({ sessionID: child.id })
   return child.id
 })
 

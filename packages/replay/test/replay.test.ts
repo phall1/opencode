@@ -576,6 +576,7 @@ describe("native tool result tape boundary", () => {
     messageID: SessionMessage.ID.make("msg_fixture"),
     id: Tool.CallID.make("call_fixture"),
     progress: () => Effect.void,
+    tool: { call: () => Effect.die("Nested tools are unsupported in the serial tape fixture") },
   }
 
   it.live("captures error results before returning and replays without calling executor", () =>

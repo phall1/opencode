@@ -4,7 +4,7 @@ import { createContext, createMemo, createSignal, onCleanup, useContext, type Pa
 import { useClient } from "./client"
 import { useData } from "./data"
 
-const context = createContext<{
+export const LocationContext = createContext<{
   readonly current: LocationGetOutput | undefined
   // The target location as set, available before the server-synced info in `current` arrives.
   readonly ref: LocationRef | undefined
@@ -54,8 +54,7 @@ export function LocationProvider(props: ParentProps) {
   onCleanup(client.event.on("server.connected", () => sync(ref())))
 
   return (
-    // eslint-disable-next-line opentui/no-unknown-elements -- Solid context provider: a component value, not a catalogue tag.
-    <context.Provider
+    <LocationContext.Provider
       value={{
         get current() {
           return current()
@@ -70,12 +69,12 @@ export function LocationProvider(props: ParentProps) {
       }}
     >
       {props.children}
-    </context.Provider>
+    </LocationContext.Provider>
   )
 }
 
 export function useLocation() {
-  const value = useContext(context)
+  const value = useContext(LocationContext)
   if (!value) throw new Error("Location context must be used within a LocationProvider")
   return value
 }
