@@ -17,7 +17,7 @@ use crate::shell::app_state::{
 };
 use crate::tabs::Tab;
 use crate::{
-    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, find,
+    Route, appearance, context_window, demo, dirs, events,
     history, inbox_model, jobs, knobs, launch, layout_state, model_prefs, plugin_host, popup,
     projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
     session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
@@ -534,7 +534,7 @@ impl App {
             m
         });
         let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
-        self.projects.sort_by_key(|p| std::cmp::Reverse(key(p)));
+        self.projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
     }
 
     /// Effective UI scale combining window zoom and OS text scale (`packages/app/src/settings/model.tsx`
