@@ -1,10 +1,12 @@
 //! Session-list retention policies, ancestor-chain lookup, and `Vec<SessionInfo>` capacity
-//! shrinking shared by [`super::App::sessions_listed`], active/maintenance memory sweeps, and
+//! shrinking shared by `App::sessions_listed`, active/maintenance memory sweeps, and
 //! `memory_reclaim/keep.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 use opencode_kit::model::SessionInfo;
+use rustc_hash::FxHashSet;
 
 /// High-water retention ceiling for total `ServerData::sessions` rows after merging a fresh
 /// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
@@ -33,16 +35,7 @@ const PARKED_NO_TAB_MAX_SESSIONS: usize = 250;
 pub(super) const MAX_UNREAD_ROOT_PINS: usize = opencode_kit::client::SESSION_INDEX_LIMIT;
 
 #[derive(Clone, Copy)]
-pub(super) struct PruneRequest<'a> {
-    pub(super) here: &'a opencode_kit::servers::ServerKey,
-    pub(super) incoming_len: usize,
-    pub(super) keep_incoming: usize,
-    pub(super) verify: &'a [String],
-    pub(super) policy: PrunePolicy,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct PrunePolicy {
+pub struct PrunePolicy {
     pub(super) max_sessions: usize,
     pub(super) max_roots: usize,
     /// When `true` (`Maintenance` / `FullRest` / tab close / 0-tab parked server), drop
@@ -53,7 +46,7 @@ pub(super) struct PrunePolicy {
 }
 
 impl PrunePolicy {
-    pub(super) const fn listed() -> Self {
+    pub const fn listed() -> Self {
         Self {
             max_sessions: MAX_RETAINED_SESSIONS,
             max_roots: MAX_RETAINED_ROOTS,
@@ -61,7 +54,7 @@ impl PrunePolicy {
         }
     }
 
-    pub(super) const fn for_reclaim(mode: ReclaimMode) -> Self {
+    pub const fn for_reclaim(mode: ReclaimMode) -> Self {
         match mode {
             ReclaimMode::Active => Self::listed(),
             ReclaimMode::Maintenance => Self {
@@ -76,10 +69,16 @@ impl PrunePolicy {
             },
         }
     }
+
+    /// Returns `true` when `list` could have at least one row evicted under this policy.
+    pub fn should_prune(self, list: &[SessionInfo]) -> bool {
+        list.len() > self.max_sessions
+            || (self.prune_orphan_subagents && list.iter().any(|s| s.parent.is_some()))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReclaimMode {
+pub enum ReclaimMode {
     /// 30 s `SweepMode::Active` on an active/tabbed server: trims `Vec<SessionInfo>` slack and
     /// caps rows above `MAX_RETAINED_SESSIONS` using `PrunePolicy::listed()` (never drops orphan
     /// subagents mid-interaction).
@@ -95,9 +94,9 @@ pub(super) enum ReclaimMode {
 /// Returns `true` if `cur` or any transitive `parent_of` ancestor belongs to `seeds` (including an
 /// unloaded seed parent ID whose own `SessionInfo` has not landed yet). Zero heap allocation for
 /// chains of depth `<= 16`.
-pub(crate) fn has_ancestor_in<'s, 'k>(
+pub fn has_ancestor_in<'s, 'k, S: BuildHasher>(
     mut cur: &'s str,
-    seeds: &HashSet<&'k str>,
+    seeds: &HashSet<&'k str, S>,
     mut parent_of: impl FnMut(&str) -> Option<&'s str>,
 ) -> bool {
     const INLINE_CAP: usize = 16;
@@ -117,7 +116,8 @@ pub(crate) fn has_ancestor_in<'s, 'k>(
         };
         cur = p;
     }
-    let mut seen: HashSet<&str> = HashSet::with_capacity(INLINE_CAP * 2);
+    let mut seen: FxHashSet<&str> =
+        FxHashSet::with_capacity_and_hasher(INLINE_CAP * 2, Default::default());
     seen.extend(inline);
     loop {
         if seeds.contains(cur) {
@@ -153,11 +153,48 @@ const MIN_SHRINK_CAPACITY: usize = 256;
 #[cfg(target_arch = "wasm32")]
 const MIN_SHRINK_CAPACITY: usize = 128;
 
-/// Slack above `floor` that triggers `shrink_to` to reclaim excess `sessions` capacity.
-const SHRINK_TRIGGER_SLACK: usize = 64;
+/// Minimum extra slots retained as headroom so subsequent live pushes do not immediately
+/// reallocate (also reused by `page.rs` map/set shrinking).
+pub const SHRINK_HEADROOM: usize = 16;
 
-/// Extra slots left by `shrink_to` so subsequent live pushes do not immediately reallocate.
-pub(crate) const SHRINK_HEADROOM: usize = 16;
+/// Upper bound on proportional `Vec<SessionInfo>` reserve and shrink headroom.
+const MAX_SESSIONS_HEADROOM: usize = 1_024;
+
+/// Minimum excess capacity above `floor` required before `shrink_to` reclaims memory.
+const MIN_SHRINK_TRIGGER_SLACK: usize = 64;
+
+/// Upper bound on proportional excess capacity above `floor` required before `shrink_to`.
+const MAX_SHRINK_TRIGGER_SLACK: usize = 2_048;
+
+/// Proportional bounded headroom for `Vec<SessionInfo>` (`len / 8`, clamped to `16..=1024`).
+/// Always strictly below `sessions_shrink_slack(len)` (`2x`–`4x` hysteresis gap) so growth and
+/// shrink cannot oscillate.
+#[inline]
+pub fn sessions_headroom(len: usize) -> usize {
+    (len / 8).clamp(SHRINK_HEADROOM, MAX_SESSIONS_HEADROOM)
+}
+
+/// Proportional excess capacity above `floor` that triggers `shrink_to` (`len / 4`, clamped to
+/// `64..=2048`).
+#[inline]
+fn sessions_shrink_slack(len: usize) -> usize {
+    (len / 4).clamp(MIN_SHRINK_TRIGGER_SLACK, MAX_SHRINK_TRIGGER_SLACK)
+}
+
+/// Reserves capacity for `add` upcoming `SessionInfo` insertions plus proportional bounded
+/// headroom whenever spare capacity is insufficient, avoiding both fixed `+16` reallocation
+/// churn at large `len` and `Vec`'s full `2x` doubling spike.
+#[inline]
+pub fn reserve_sessions_for_push(sessions: &mut Vec<SessionInfo>, add: usize) {
+    if add == 0 {
+        return;
+    }
+    let len = sessions.len();
+    if sessions.capacity().saturating_sub(len) < add {
+        let target_len = len.saturating_add(add);
+        sessions.reserve_exact(add.saturating_add(sessions_headroom(target_len)));
+    }
+}
 
 #[inline]
 fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
@@ -170,16 +207,18 @@ fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
 }
 
 #[inline]
-pub(super) fn needs_sessions_shrink(len: usize, capacity: usize, parked_zero_tab: bool) -> bool {
-    capacity > sessions_shrink_floor(len, parked_zero_tab).saturating_add(SHRINK_TRIGGER_SLACK)
+pub fn needs_sessions_shrink(len: usize, capacity: usize, parked_zero_tab: bool) -> bool {
+    capacity
+        > sessions_shrink_floor(len, parked_zero_tab).saturating_add(sessions_shrink_slack(len))
 }
 
-/// Reclaims excess `Vec<SessionInfo>` doubling slack above `floor + SHRINK_TRIGGER_SLACK`,
-/// leaving `SHRINK_HEADROOM` spare slots. Returns `true` when capacity was shrunk.
-pub(crate) fn shrink_sessions_vec(sessions: &mut Vec<SessionInfo>, parked_zero_tab: bool) -> bool {
-    let floor = sessions_shrink_floor(sessions.len(), parked_zero_tab);
-    if sessions.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
-        sessions.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
+/// Reclaims excess `Vec<SessionInfo>` slack above `floor + sessions_shrink_slack(len)`,
+/// leaving `sessions_headroom(len)` spare slots above `floor`. Returns `true` when shrunk.
+pub fn shrink_sessions_vec(sessions: &mut Vec<SessionInfo>, parked_zero_tab: bool) -> bool {
+    let len = sessions.len();
+    let floor = sessions_shrink_floor(len, parked_zero_tab);
+    if sessions.capacity() > floor.saturating_add(sessions_shrink_slack(len)) {
+        sessions.shrink_to(floor.saturating_add(sessions_headroom(len)));
         true
     } else {
         false
