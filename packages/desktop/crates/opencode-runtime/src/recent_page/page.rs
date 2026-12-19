@@ -2,31 +2,32 @@
 //! capacity shrinking, and export-time heap accounting.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 
 use opencode_kit::model::{SessionInfo, SharedStr};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::SHRINK_HEADROOM;
 
 /// Per-server clean-check stamp for `prune_sessions_on_reclaim`: skips O(N) family-graph builds
 /// when `sessions_structural_version`, `tabs_version`, and the kept-set inputs are unchanged.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct CleanReclaimStamp {
-    pub(super) sessions_structural: (u64, u64),
-    pub(super) tabs_version: (u64, u64),
-    pub(super) kept_set_digest: u64,
+pub struct CleanReclaimStamp {
+    pub sessions_structural: (u64, u64),
+    pub tabs_version: (u64, u64),
+    pub kept_set_digest: u64,
 }
 
 #[derive(Clone, Default)]
 pub struct Page {
     /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
     /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
-    pub(super) entries: HashMap<SharedStr, (i64, i64)>,
+    pub(super) entries: FxHashMap<SharedStr, (i64, i64)>,
     /// Range of the server page's sort key (`time.updated`, else `time.created`) among entries.
     /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
-    pub(super) sends: HashMap<String, SendTime>,
+    pub(super) sends: FxHashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(String, String)>,
     pub(super) clean_reclaim: Cell<Option<CleanReclaimStamp>>,
 }
@@ -39,7 +40,7 @@ pub(super) enum SendTime {
     CaughtUp(i64),
 }
 
-fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
     let target = map.len().saturating_add(SHRINK_HEADROOM);
     if map.capacity() > target.saturating_add(32) {
         map.shrink_to(target);
@@ -58,8 +59,7 @@ pub(super) fn server_ms(session: &SessionInfo) -> i64 {
 
 impl Page {
     /// Approximate heap bytes owned by this page (deduplicating spilled `SharedStr` heap IDs).
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+    pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self
             .entries
             .capacity()
@@ -155,7 +155,9 @@ impl Page {
         }
     }
 
-    pub(super) fn accepted(&mut self, session: &str, prompt: &str, sent_at: i64, raw: i64) -> bool {
+    /// Records a sent prompt receipt and raises this session's recency floor to `sent_at`.
+    /// Returns `false` when `prompt` was already recorded.
+    pub fn accepted(&mut self, session: &str, prompt: &str, sent_at: i64, raw: i64) -> bool {
         // The enqueue and HTTP receipt can land in either order, even across a list reload.
         if self.receipts.iter().any(|(_, id)| id == prompt) {
             return false;
@@ -212,16 +214,26 @@ impl Page {
         self.project(session.id.as_str(), snapshot)
     }
 
+    /// Returns the last clean-reclaim stamp stored on this page without bumping tracked cells.
+    pub fn clean_reclaim(&self) -> Option<CleanReclaimStamp> {
+        self.clean_reclaim.get()
+    }
+
+    /// Updates the clean-reclaim stamp stored on this page without bumping tracked cells.
+    pub fn set_clean_reclaim(&self, stamp: Option<CleanReclaimStamp>) {
+        self.clean_reclaim.set(stamp);
+    }
+
     pub(super) fn has_sends_or_receipts(&self) -> bool {
         !self.sends.is_empty() || !self.receipts.is_empty()
     }
 
     #[inline]
-    fn can_prune_evicted_send(&self, sid: &str, evicted: &HashSet<SharedStr>) -> bool {
+    fn can_prune_evicted_send(&self, sid: &str, evicted: &FxHashSet<SharedStr>) -> bool {
         evicted.contains(sid) && !matches!(self.sends.get(sid), Some(SendTime::Accepted { .. }))
     }
 
-    pub(super) fn has_evicted_sends(&self, evicted: &HashSet<SharedStr>) -> (bool, bool) {
+    pub(super) fn has_evicted_sends(&self, evicted: &FxHashSet<SharedStr>) -> (bool, bool) {
         if evicted.is_empty() {
             return (false, false);
         }
@@ -231,7 +243,7 @@ impl Page {
         )
     }
 
-    pub(super) fn prune_dead_entries(&mut self, live: &HashSet<SharedStr>) {
+    pub(super) fn prune_dead_entries(&mut self, live: &FxHashSet<SharedStr>) {
         self.entries.retain(|id, _| live.contains(id));
         shrink_map(&mut self.entries);
     }
@@ -241,7 +253,7 @@ impl Page {
     /// entries).
     pub(super) fn prune_evicted_sends(
         &mut self,
-        evicted: &HashSet<SharedStr>,
+        evicted: &FxHashSet<SharedStr>,
         prune_sends: bool,
         prune_receipts: bool,
     ) {

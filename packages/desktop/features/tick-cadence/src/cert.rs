@@ -121,6 +121,7 @@ pub fn run_preamble(
     cache: &mut PreambleCache,
     host: &mut dyn TickCadenceHost,
     now: f64,
+    tx: &Tx,
     parked_wake_seq: &Arc<AtomicU64>,
     host_inbox_mail_seq: &Arc<AtomicU64>,
 ) -> bool {
@@ -137,6 +138,7 @@ pub fn run_preamble(
     let _ = host_inbox_mail_seq;
     host.sync_preamble(
         now,
+        tx,
         &mut cache.scale,
         &mut cache.history,
         &mut cache.last_clock_sec,
@@ -298,22 +300,24 @@ pub fn try_certify(
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
+    let skip_mask = decision.skip_mask;
     if decision.mode == PollMode::Quiet && !matches!(timeline_quiet, TimelineQuiet::Quiet { .. }) {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
     let window_end = last_full_at + QUIET_FULL_INTERVAL_SECS;
     let initial_due = window_end - 1e-4;
-    if initial_due <= now + 1e-4 {
+    if !initial_due.is_finite() || initial_due <= now + 1e-4 {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let skip_mask = decision.skip_mask;
     if !cert_queues_clean(host, tx, skip_mask, dormancy) {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let Some(mut next_due) = host.cert_host_next_due(skip_mask, now, window_end, initial_due)
+    let Some(mut next_due) = host
+        .cert_host_next_due(skip_mask, now, window_end, initial_due)
+        .filter(|&due| due.is_finite() && due > now)
     else {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
@@ -321,7 +325,7 @@ pub fn try_certify(
     if (skip_mask & SKIP_BG_SERVERS_QUIESCENT) != 0 {
         next_due = next_due.min(bg_cadence.next_due_clock());
     }
-    if next_due <= now + 1e-4 {
+    if !next_due.is_finite() || next_due <= now + 1e-4 {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
