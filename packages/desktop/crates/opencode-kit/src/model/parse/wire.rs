@@ -23,6 +23,10 @@ use super::lenient::{Atom, KeyStr, lenient_arms, map_visitor};
 use crate::model::{Message, SharedStr};
 
 mod envelope;
+#[cfg(not(target_arch = "wasm32"))]
+mod fast_env;
+#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+mod fast_env_neon;
 mod fields;
 mod parallel;
 mod part;
