@@ -12,7 +12,7 @@ pub mod activity;
 mod cache;
 pub mod jobs;
 pub mod marks;
-pub mod panel;
+mod panel;
 pub mod reply;
 pub mod shells;
 
@@ -140,11 +140,6 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// on settled software renderers (always `false` on hardware GPUs, pending handover frames, or
     /// when `smoothTimelineV2` is explicitly enabled).
     fn software_decorative_reduced(&self) -> bool {
-        false
-    }
-    /// Whether the composer has no text, attachments, or quotes (used for Esc-to-parent on a
-    /// subagent's page).
-    fn composer_is_empty(&self) -> bool {
         false
     }
     /// Whether the window is at least 640 pt wide (`sm:` breakpoint), showing the `ESC` keycap
@@ -357,25 +352,8 @@ pub fn resolve_target<'a>(
 /// open state actually changed.
 pub fn toggle_activity(host: &mut dyn SubagentsHost, tx: &mut Tx) {
     let was_open = host.shells().activity.is_open();
-    #[cfg(target_arch = "wasm32")]
-    let armed_focus = !was_open && !panel::split_bridge::is_ready();
-    #[cfg(target_arch = "wasm32")]
-    if armed_focus {
-        panel::split_bridge::set_pending_focus(tx.focused());
-    }
     shells::set_open(host, !was_open);
     let open = host.shells().activity.is_open();
-    #[cfg(target_arch = "wasm32")]
-    {
-        if armed_focus {
-            panel::split_bridge::set_pending_focus(None);
-        }
-        if !was_open && (open || shells::split_bridge::has_pending_ui()) {
-            panel::split_bridge::request_load_or_retry();
-        } else if was_open && !open {
-            panel::split_bridge::cancel_pending();
-        }
-    }
     if open != was_open {
         session_view::popover::motion::toggled(host.knobs(), tx, open);
     }
