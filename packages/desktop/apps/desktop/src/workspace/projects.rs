@@ -225,7 +225,7 @@ impl ProjectsHost for App {
     }
 
     fn lists_saved_sessions(&self, key: &ServerKey) -> bool {
-        key.is_sidecar() && self.launch.saved_list.is_some()
+        self.launch.lists_saved(key.as_str())
     }
 
     fn server_sources_hydrated(&self) -> bool {
@@ -467,6 +467,10 @@ impl App {
         let pid = location.project_id.clone();
         let reply_server = crate::servers::runtime::active(self).clone();
         opencode_feature_projects::apply_project_opened(self, requested, location, projects, session, tx);
+        // The worktree setting only applies to a known project, which a just-added folder is from here.
+        if opencode_kit::path::same(self.draft_dir(), &opened_dir) {
+            self.apply_default_destination();
+        }
         let settings_matches = self.settings_open()
             && self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key == reply_server;
         if settings_matches
@@ -548,6 +552,7 @@ pub(crate) fn open_settings_project_impl(s: &mut App, dir: &str, tx: &mut Tx) {
     );
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn spawn_job_impl(s: &mut App, job: ProjectsJob) {
     use opencode_feature_projects::{apply_reply, execute_import, execute_local, execute_remote};
     match job {
