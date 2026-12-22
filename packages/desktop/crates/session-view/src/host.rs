@@ -171,8 +171,6 @@ pub trait TimelineHost: Sized + 'static {
     fn session_waiting(&self, _session: &str) -> Option<working::Waiting> {
         None
     }
-    /// Short description of the work an explicit background wait is watching.
-    fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
     fn session_revert(&self, _session: &str) -> Option<&str> { None }
     fn session_fork(&self, _session: &str) -> Option<(i64, Option<usize>)> { None }
     fn fork_source(&self, _session: &str) -> Option<timeline::ForkSource> { None }
@@ -470,6 +468,12 @@ pub trait TimelineHost: Sized + 'static {
     /// heading) is built only then, and costs nothing without one. A change re-runs the rows.
     fn assistive(&self) -> bool {
         true
+    }
+    /// Whether the host window already wraps this timeline in a root `root_web_area` document
+    /// (`anomalyco/rune#11138`), so the timeline exposes `role("feed")` instead of a nested
+    /// `role("document")`.
+    fn inside_root_document(&self) -> bool {
+        false
     }
     fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
     fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
